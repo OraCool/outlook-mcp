@@ -26,6 +26,7 @@ from outlook_mcp.tools._batch import THROTTLE_ONLY_STATUSES, BatchOutcome, outco
 from outlook_mcp.tools._common import make_graph_client, sanitize_client_error_message, tool_error_token
 from outlook_mcp.tools._folders import FOLDER_RESOLUTION_ERRORS, folder_error_payload, resolve_folder_reference
 from outlook_mcp.tools._notify import _preview, tool_log_info, tool_log_warning, tool_report_progress
+from outlook_mcp.tools.staging import resolve_file_id_attachments
 from outlook_mcp.tools.mail_query_params import graph_flag_for_patch, graph_importance_for_patch
 
 if TYPE_CHECKING:
@@ -95,10 +96,21 @@ async def set_message_categories(ctx: Context, message_id: str, categories: list
         return json.dumps({"error": "network_error", "message": sanitize_client_error_message(str(e))})
 
 
-def _parse_and_validate_attachments(attachments: list[dict] | None, s: Any) -> tuple[list, dict | None]:
-    """Validate a tool's ``attachments`` argument. Returns ``(parsed, None)`` or ``([], error_json)``."""
+async def _parse_and_validate_attachments(attachments: list[dict] | None, s: Any) -> tuple[list, dict | None]:
+    """Validate a tool's ``attachments`` argument. Returns ``(parsed, None)`` or ``([], error_json)``.
+
+    ``file_id`` entries are read from staging here (so size limits apply to their content).
+    """
     try:
         parsed = parse_attachment_inputs(attachments)
+        if any(a.file_id for a in parsed):
+            if len(parsed) > s.max_attachment_count:
+                raise ValueError(f"At most {s.max_attachment_count} attachments allowed per call, got {len(parsed)}.")
+            error = await resolve_file_id_attachments(
+                parsed, s.max_attachment_upload_bytes, s.max_attachment_total_bytes
+            )
+            if error is not None:
+                return [], error
         if parsed:
             validate_attachment_limits(
                 parsed, max_count=s.max_attachment_count, max_bytes=s.max_attachment_upload_bytes
@@ -136,7 +148,7 @@ async def send_email(
             }
         )
 
-    parsed_attachments, error = _parse_and_validate_attachments(attachments, s)
+    parsed_attachments, error = await _parse_and_validate_attachments(attachments, s)
     if error:
         return json.dumps(error)
 
@@ -369,7 +381,7 @@ async def create_draft(
             }
         )
 
-    parsed_attachments, error = _parse_and_validate_attachments(attachments, s)
+    parsed_attachments, error = await _parse_and_validate_attachments(attachments, s)
     if error:
         return json.dumps(error)
 
@@ -879,7 +891,7 @@ async def create_reply_draft(
             {"error": "write_disabled", "message": "Set ENABLE_WRITE_OPERATIONS=true to enable create_reply_draft."}
         )
 
-    parsed_attachments, error = _parse_and_validate_attachments(attachments, s)
+    parsed_attachments, error = await _parse_and_validate_attachments(attachments, s)
     if error:
         return json.dumps(error)
 

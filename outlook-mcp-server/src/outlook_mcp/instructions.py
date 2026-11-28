@@ -45,6 +45,12 @@ _LINES: tuple[tuple[frozenset[str], str], ...] = (
         'means queued, not delivered. Names ending with "." are refused.',
     ),
     (
+        frozenset({"create_upload_link", "fetch_from_storage"}),
+        "Files that are not in the mailbox: create_upload_link gives a short-lived upload link (PUT from a code "
+        "sandbox), fetch_from_storage copies a stored document into staging; both return a file_id usable as "
+        'attachments=[{"file_id": ...}] or with create_download_link / save_file_to_storage.',
+    ),
+    (
         frozenset({"save_attachment_to_path"}),
         "save_attachment_to_path (local only): writes to the server's own disk.",
     ),

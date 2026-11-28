@@ -38,24 +38,28 @@ class AttachmentInput(BaseModel):
 
     Content comes from exactly one of ``content_base64`` (the model transcribes the file
     inline — fine for small files, but forces the model to generate one output token per
-    base64 character for anything large) or ``file_path`` (the server reads the file itself
-    from local disk — the model just passes a path, no matter the file's size).
+    base64 character for anything large), ``file_path`` (the server reads the file itself
+    from local disk — the model just passes a path, no matter the file's size) or ``file_id``
+    (a staged file, see ``tools/staging.py``; resolved to ``content_base64`` before use).
     """
 
     filename: str | None = None
     content_type: str | None = None
     content_base64: str | None = None
     file_path: str | None = None
+    file_id: str | None = None
     is_inline: bool = False
     content_id: str | None = None
 
     @model_validator(mode="after")
     def _validate_source_and_filename(self) -> "AttachmentInput":
-        if bool(self.content_base64) == bool(self.file_path):
-            raise ValueError("Exactly one of content_base64 or file_path must be provided.")
+        if sum(bool(v) for v in (self.content_base64, self.file_path, self.file_id)) != 1:
+            raise ValueError("Exactly one of content_base64, file_path or file_id must be provided.")
         if not self.filename:
             if self.file_path:
                 self.filename = Path(self.file_path).name
+            elif self.file_id:
+                pass  # the staged file's own name is used
             else:
                 raise ValueError("filename is required when content_base64 is used.")
         return self

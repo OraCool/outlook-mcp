@@ -424,6 +424,12 @@ storage, the `Storage Blob Data Contributor` role on the target container.
 | `ATTACHMENT_STORAGE` | `azure_blob` enables `save_attachment_to_storage`; empty (default) disables it. |
 | `ATTACHMENT_BLOB_CONTAINER_URL` | `https://<account>.blob.core.windows.net/<container>`. |
 | `ATTACHMENT_ALLOWED_PREFIXES` | Comma-separated key prefixes the tool may write under (matched on whole path segments); empty = any key. |
+| `ATTACHMENT_STAGING_CONTAINER_URL` | Private container for staged files; enables `create_upload_link`, `create_download_link` and `file_id` attachments (see "Staged files"). |
+| `ATTACHMENT_LINK_TTL_MINUTES` | Lifetime of upload/download links (default `15`, 1–60). |
+| `ATTACHMENT_FETCH_URL` | HTTPS endpoint that copies a stored document into staging; with `ATTACHMENT_FETCH_AUDIENCE` it enables `fetch_from_storage`. Must not embed secrets. |
+| `ATTACHMENT_FETCH_AUDIENCE` | Managed identity token audience for `ATTACHMENT_FETCH_URL`: an audience of its own such as `api://...`; storage, Graph, ARM and Key Vault audiences are refused. |
+| `ATTACHMENT_FETCH_ALLOWED_PREFIXES` | Key prefixes `fetch_from_storage` may read under; required (empty = fetch disabled). Separate from the write prefixes. |
+| `MAX_ATTACHMENT_TOTAL_BYTES` | Total size of staged (`file_id`) attachments read for one call (default 50 MB). |
 | `ATTACHMENT_TEXT_MAX_BYTES` | Largest attachment (PDF or text) `get_attachment_text` will download (default `15000000`). |
 | `ATTACHMENT_TEXT_MAX_PAGES` | Pages extracted per PDF (default `200`); beyond it the result is marked truncated. |
 | `ATTACHMENT_TEXT_TIMEOUT_SECONDS` | Wall-clock bound for extraction (default `30`); on timeout the result is `unreadable`. |
@@ -474,6 +480,37 @@ header token could make the server write to its storage). With trusted headers i
   `Ltd.` is refused; use `Ltd`), and keys longer than 1024 characters.
 - With `ATTACHMENT_ALLOWED_PREFIXES`, the key must sit under one of the prefixes, compared segment by
   segment (`Contracts/` does not match `Contracts-old/x.pdf`).
+
+### Staged files
+
+Some clients cannot pass file bytes through tool arguments (a model's code sandbox, for example: base64 in an
+argument costs one output token per character). With `ATTACHMENT_STAGING_CONTAINER_URL` set, files move
+through a private staging container instead. A staged file is `<file_id>/<filename>`, where `file_id` is 32
+random hex characters.
+
+- `create_upload_link(filename)` returns `file_id` and a create-only link (it cannot overwrite the file once
+  uploaded) (HTTP `PUT` with header
+  `x-ms-blob-type: BlockBlob`, e.g. `curl -T file -H 'x-ms-blob-type: BlockBlob' '<url>'`).
+- `fetch_from_storage(key)` asks `ATTACHMENT_FETCH_URL` to copy a stored document into staging and returns its
+  `file_id` and a read-only link. The endpoint receives `POST {"key": "...", "target": "<file_id>/<name>"}` with a
+  bearer token for `ATTACHMENT_FETCH_AUDIENCE` and answers `200` (copied), `404` (no such key) or `413` (too large).
+  How it reads your storage is up to the deployment (e.g. a workflow with a document-storage connector).
+- `create_download_link(file_id)` returns a read-only link to a staged file.
+- `attachments=[{"file_id": "..."}]` in `create_draft` / `create_reply_draft` / `send_email` attaches a staged
+  file (`filename` optional; defaults to the staged name). Each file is capped by `MAX_ATTACHMENT_UPLOAD_BYTES`
+  and all staged files of one call by `MAX_ATTACHMENT_TOTAL_BYTES`; reads are ranged, so nothing beyond the cap
+  is downloaded.
+- `save_file_to_storage(file_id, key)` copies a staged file into `ATTACHMENT_BLOB_CONTAINER_URL` (same key rules
+  and "queued" meaning as `save_attachment_to_storage`).
+
+Links are blob-scoped [user delegation SAS](https://learn.microsoft.com/en-us/rest/api/storageservices/create-user-delegation-sas)
+(HTTPS only, `ATTACHMENT_LINK_TTL_MINUTES`), signed with a key the managed identity requests, so they work with
+shared-key access disabled. The identity needs `Storage Blob Data Contributor` on the staging container and
+`Storage Blob Delegator` on the account. Staged files are not deleted by the server: give the container a
+lifecycle rule (e.g. delete after 1 day). Links and `file_id`s are bearer capabilities: anyone holding one can use it until it expires
+(a `file_id` until the lifecycle rule deletes the file). The staging tools are registered only with
+`GRAPH_TRUST_REQUEST_HEADERS=false`, like the other storage tools. Links, file names and
+keys are never logged (checked in `tests/test_attachment_uploads.py`).
 
 ### `get_attachment_text`
 

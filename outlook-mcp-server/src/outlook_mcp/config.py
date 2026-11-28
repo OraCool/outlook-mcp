@@ -148,6 +148,47 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("ATTACHMENT_ALLOWED_PREFIXES", "attachment_allowed_prefixes"),
         description="Comma-separated key prefixes save_attachment_to_storage may write under; empty = any.",
     )
+    attachment_staging_container_url: str = Field(
+        default="",
+        validation_alias=AliasChoices("ATTACHMENT_STAGING_CONTAINER_URL", "attachment_staging_container_url"),
+        description=(
+            "https://<account>.blob.core.windows.net/<container> for staged files (upload/download links, "
+            "file_id attachments). The managed identity needs read/write/list there and "
+            "generateUserDelegationKey on the account. Empty = staging tools disabled."
+        ),
+    )
+    attachment_link_ttl_minutes: int = Field(
+        default=15,
+        ge=1,
+        le=60,
+        validation_alias=AliasChoices("ATTACHMENT_LINK_TTL_MINUTES", "attachment_link_ttl_minutes"),
+        description="Lifetime of upload/download links, in minutes.",
+    )
+    attachment_fetch_url: str = Field(
+        default="",
+        validation_alias=AliasChoices("ATTACHMENT_FETCH_URL", "attachment_fetch_url"),
+        description=(
+            "HTTPS endpoint that copies a stored file into the staging container (enables fetch_from_storage). "
+            "Called with POST {\"key\", \"target\"} and a managed identity token for ATTACHMENT_FETCH_AUDIENCE. "
+            "Must not contain secrets (it may appear in configuration listings)."
+        ),
+    )
+    attachment_fetch_allowed_prefixes: str = Field(
+        default="",
+        validation_alias=AliasChoices("ATTACHMENT_FETCH_ALLOWED_PREFIXES", "attachment_fetch_allowed_prefixes"),
+        description="Comma-separated key prefixes fetch_from_storage may read under; required (empty = fetch disabled).",
+    )
+    max_attachment_total_bytes: int = Field(
+        default=50 * 1024 * 1024,
+        ge=1,
+        validation_alias=AliasChoices("MAX_ATTACHMENT_TOTAL_BYTES", "max_attachment_total_bytes"),
+        description="Total size of staged (file_id) attachments read for one call.",
+    )
+    attachment_fetch_audience: str = Field(
+        default="",
+        validation_alias=AliasChoices("ATTACHMENT_FETCH_AUDIENCE", "attachment_fetch_audience"),
+        description="Token audience (resource) for ATTACHMENT_FETCH_URL.",
+    )
     graph_trust_request_headers: bool = Field(
         default=True,
         validation_alias=AliasChoices("GRAPH_TRUST_REQUEST_HEADERS", "graph_trust_request_headers"),

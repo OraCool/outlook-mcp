@@ -22,6 +22,7 @@ from outlook_mcp.tools import (
     email_summarizer,
     email_writer,
     mailbox_settings,
+    staging,
 )
 
 logger = logging.getLogger(__name__)
@@ -273,6 +274,58 @@ def build_mcp(_extra_tools: Callable[[Any], None] | None = None) -> MCPServer:
         """
         return await email_reader.save_attachment_to_storage(message_id, attachment_id, key, ctx)
 
+    # Staging uses the server's own identity, so it is offered only when callers cannot bring their own.
+    staging_on = bool(s.attachment_staging_container_url.strip() and not s.graph_trust_request_headers)
+    storage_on = bool(s.attachment_storage == "azure_blob" and s.attachment_blob_container_url.strip())
+    fetch_on = bool(
+        staging_on
+        and s.attachment_fetch_url.strip()
+        and s.attachment_fetch_audience.strip()
+        and s.attachment_fetch_allowed_prefixes.strip()
+    )
+
+    @tool(requires_writes=True, condition=staging_on, reason="ATTACHMENT_STAGING_CONTAINER_URL is not set (or GRAPH_TRUST_REQUEST_HEADERS=true)")
+    async def create_upload_link(filename: str, ctx: Context) -> str:
+        """Create a short-lived write-only link for uploading one file (e.g. from a code sandbox).
+
+        Returns ``file_id``, ``upload_url``, ``expires_at`` and a ready ``command`` (HTTP PUT with header
+        ``x-ms-blob-type: BlockBlob``; nothing else is needed). After the upload, attach the file with
+        ``attachments=[{"file_id": "..."}]`` in ``create_draft`` / ``create_reply_draft``, or keep it with
+        ``save_file_to_storage``. ``filename`` is one name without folders; it becomes the attachment name.
+        The link and staged file expire on their own.
+        """
+        return await staging.create_upload_link(filename, ctx)
+
+    @tool(condition=staging_on, reason="ATTACHMENT_STAGING_CONTAINER_URL is not set (or GRAPH_TRUST_REQUEST_HEADERS=true)")
+    async def create_download_link(file_id: str, ctx: Context) -> str:
+        """Create a short-lived read-only link to a staged file (``file_id`` from an upload or ``fetch_from_storage``).
+
+        Returns ``filename``, ``bytes``, ``download_url``, ``expires_at`` and a ready ``command``.
+        """
+        return await staging.create_download_link(file_id, ctx)
+
+    @tool(condition=fetch_on, reason="ATTACHMENT_STAGING_CONTAINER_URL / ATTACHMENT_FETCH_URL / ATTACHMENT_FETCH_AUDIENCE / ATTACHMENT_FETCH_ALLOWED_PREFIXES are not set (or GRAPH_TRUST_REQUEST_HEADERS=true)")
+    async def fetch_from_storage(key: str, ctx: Context) -> str:
+        """Fetch one stored document by ``key`` (relative path, e.g. ``Folder/2026/file.pdf``) into staging.
+
+        Returns ``file_id``, ``filename``, ``bytes`` and a short-lived ``download_url``. Use the ``file_id`` as
+        an attachment (``attachments=[{"file_id": "..."}]``) or download the file to read or edit it.
+        ``not_found`` means there is no file with this exact key.
+        """
+        return await staging.fetch_from_storage(key, ctx)
+
+    @tool(
+        requires_writes=True,
+        condition=staging_on and storage_on,
+        reason="ATTACHMENT_STAGING_CONTAINER_URL and ATTACHMENT_STORAGE=azure_blob / ATTACHMENT_BLOB_CONTAINER_URL are not set",
+    )
+    async def save_file_to_storage(file_id: str, key: str, ctx: Context) -> str:
+        """Queue a staged file (``file_id``) for delivery to document storage under ``key``.
+
+        Same ``key`` rules and result as ``save_attachment_to_storage``: a result means queued, not delivered.
+        """
+        return await staging.save_file_to_storage(file_id, key, ctx)
+
     @tool()
     async def list_master_categories(ctx: Context, top: int = 500) -> str:
         """List Outlook master categories (display name and color) for the signed-in user.
@@ -363,7 +416,7 @@ def build_mcp(_extra_tools: Callable[[Any], None] | None = None) -> MCPServer:
         """Send email (requires ENABLE_WRITE_OPERATIONS=true and Mail.Send).
 
         Optional ``attachments``: list of ``{"filename": str | None, "content_type": str | None,
-        "content_base64": str | None, "file_path": str | None, "is_inline": bool}`` — exactly
+        "content_base64": str | None, "file_path": str | None, "file_id": str | None, "is_inline": bool}`` — exactly
         one of ``content_base64``/``file_path`` per entry. Prefer ``file_path`` (the server reads
         the file itself from local disk) over ``content_base64`` for anything but tiny files:
         transcribing a large file's base64 content as a literal argument value is slow and
@@ -414,8 +467,9 @@ def build_mcp(_extra_tools: Callable[[Any], None] | None = None) -> MCPServer:
         or de-duplicated). Graph error messages on failure paths may echo request details.
 
         Optional ``attachments``: list of ``{"filename": str | None, "content_type": str | None,
-        "content_base64": str | None, "file_path": str | None, "is_inline": bool}`` — exactly
-        one of ``content_base64``/``file_path`` per entry; prefer ``file_path`` for anything but
+        "content_base64": str | None, "file_path": str | None, "file_id": str | None, "is_inline": bool}`` — exactly
+        one of ``content_base64``/``file_path``/``file_id`` per entry; prefer ``file_path`` or ``file_id``
+        (a file uploaded with ``create_upload_link`` or fetched with ``fetch_from_storage``) for anything but
         tiny files (see ``send_email`` for why). Response includes an ``attachments`` list
         (id/name/size/contentType) for what was attached (in both modes).
         """
