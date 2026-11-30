@@ -148,6 +148,19 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("ATTACHMENT_ALLOWED_PREFIXES", "attachment_allowed_prefixes"),
         description="Comma-separated key prefixes save_attachment_to_storage may write under; empty = any.",
     )
+    attachment_drive_id: str = Field(
+        default="",
+        validation_alias=AliasChoices("ATTACHMENT_DRIVE_ID", "attachment_drive_id"),
+        description=(
+            "Graph drive id (OneDrive / SharePoint library) that attachments' drive_path is read from; "
+            "empty = drive attachments disabled. Needs GRAPH_APPLICATION_CREDENTIAL=managed_identity."
+        ),
+    )
+    attachment_drive_root: str = Field(
+        default="",
+        validation_alias=AliasChoices("ATTACHMENT_DRIVE_ROOT", "attachment_drive_root"),
+        description="Folder inside the drive that drive_path is relative to; empty = the drive root.",
+    )
     graph_trust_request_headers: bool = Field(
         default=True,
         validation_alias=AliasChoices("GRAPH_TRUST_REQUEST_HEADERS", "graph_trust_request_headers"),

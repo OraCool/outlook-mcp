@@ -14,6 +14,7 @@ from starlette.responses import JSONResponse
 
 from outlook_mcp.config import get_settings, parse_tool_names
 from outlook_mcp.instructions import build_instructions
+from outlook_mcp.storage.drive import drive_enabled
 from outlook_mcp.tools import (
     email_classifier,
     email_drafter,
@@ -363,14 +364,17 @@ def build_mcp(_extra_tools: Callable[[Any], None] | None = None) -> MCPServer:
         """Send email (requires ENABLE_WRITE_OPERATIONS=true and Mail.Send).
 
         Optional ``attachments``: list of ``{"filename": str | None, "content_type": str | None,
-        "content_base64": str | None, "file_path": str | None, "is_inline": bool}`` — exactly
-        one of ``content_base64``/``file_path`` per entry. Prefer ``file_path`` (the server reads
+        "content_base64": str | None, "file_path": str | None, "drive_path": str | None, "is_inline": bool}``
+        — exactly one of ``content_base64``/``file_path``/``drive_path`` per entry. Prefer ``file_path`` (the server reads
         the file itself from local disk) over ``content_base64`` for anything but tiny files:
         transcribing a large file's base64 content as a literal argument value is slow and
         error-prone for the calling model. ``filename`` defaults to the path's basename when
         ``file_path`` is used. Files over Graph's small-attachment limit (3MB) automatically go
         through a draft-then-send fallback (see tool docstring); the response includes
         ``used_draft_path: true`` when that happens.
+        ``{"drive_path": "<folder/file.pdf>"}`` (instead of the other two) attaches a file from the
+        configured document library: the path is relative to the library root, the server fetches the
+        file itself, and ``filename`` defaults to the last path segment.
         """
         return await email_writer.send_email(
             ctx,
@@ -414,10 +418,12 @@ def build_mcp(_extra_tools: Callable[[Any], None] | None = None) -> MCPServer:
         or de-duplicated). Graph error messages on failure paths may echo request details.
 
         Optional ``attachments``: list of ``{"filename": str | None, "content_type": str | None,
-        "content_base64": str | None, "file_path": str | None, "is_inline": bool}`` — exactly
-        one of ``content_base64``/``file_path`` per entry; prefer ``file_path`` for anything but
-        tiny files (see ``send_email`` for why). Response includes an ``attachments`` list
-        (id/name/size/contentType) for what was attached (in both modes).
+        "content_base64": str | None, "file_path": str | None, "drive_path": str | None, "is_inline": bool}``
+        — exactly one of ``content_base64``/``file_path``/``drive_path`` per entry; prefer ``file_path`` for anything
+        but tiny files (see ``send_email`` for why). ``{"drive_path": "<folder/file.pdf>"}`` attaches a
+        file from the configured document library (path relative to the library root; the server fetches
+        it, no upload needed; ``filename`` defaults to the last segment). Response includes an
+        ``attachments`` list (id/name/size/contentType) for what was attached (in both modes).
         """
         return await email_writer.create_draft(
             ctx,
@@ -689,7 +695,8 @@ def build_mcp(_extra_tools: Callable[[Any], None] | None = None) -> MCPServer:
         ``comment`` pre-fills the reply text. ``content_type``: ``Text`` (default) or ``HTML``
         to send ``comment`` as markup, matching ``create_draft`` / ``send_email``. The quoted
         original is preserved in both cases. Optional ``attachments``: same shape as
-        ``create_draft``.
+        ``create_draft`` (including ``{"drive_path": "<folder/file.pdf>"}``, relative to the configured
+        document library root).
 
         The reply is addressed to the original sender. If the original was sent from this
         mailbox (e.g. a follow-up to your own message), the reply would be addressed to the
@@ -732,7 +739,9 @@ def build_mcp(_extra_tools: Callable[[Any], None] | None = None) -> MCPServer:
     # MCPServer.instructions is a read-only view of the low-level server's plain attribute, which
     # ``initialize`` reads per request; the text depends on the final tool set, so set it here.
     # Guarded by tests/test_server_instructions.py::test_initialize_result_carries_instructions (private SDK attribute).
-    mcp._lowlevel_server.instructions = build_instructions(registered, s.mcp_instructions_append)  # noqa: SLF001
+    mcp._lowlevel_server.instructions = build_instructions(
+        registered, s.mcp_instructions_append, drive_attachments=drive_enabled(s)
+    )  # noqa: SLF001
 
     return mcp
 

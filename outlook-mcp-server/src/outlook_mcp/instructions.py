@@ -50,17 +50,28 @@ _LINES: tuple[tuple[frozenset[str], str], ...] = (
     ),
 )
 
+_ATTACH_TOOLS = frozenset({"send_email", "create_draft", "create_reply_draft"})
+_DRIVE_LINE = (
+    'attachments: {"drive_path": "<folder/file.pdf>"} attaches a file from the configured document library; '
+    "the path is relative to the library root and the server fetches the file itself (no upload needed)."
+)
+
 _SEND_TOOLS = frozenset({"send_email", "send_draft_email"})
 _NO_SENDING = (
     "This deployment does not allow sending (no send tools): prepare drafts instead."
 )
 
 
-def build_instructions(registered: Collection[str], append: str = "") -> str:
-    """Build the instructions text; a line appears only when one of its tools is registered."""
+def build_instructions(registered: Collection[str], append: str = "", *, drive_attachments: bool = False) -> str:
+    """Build the instructions text; a line appears only when one of its tools is registered.
+
+    ``drive_attachments``: the deployment has a document library configured for ``drive_path``.
+    """
     names = set(registered)
     lines = [_PURPOSE]
     lines.extend(text for gate, text in _LINES if gate & names)
+    if drive_attachments and names & _ATTACH_TOOLS:
+        lines.append(_DRIVE_LINE)
     reading = [n for n in ("list_inbox", "get_thread") if n in names]
     if reading:
         lines.append(
