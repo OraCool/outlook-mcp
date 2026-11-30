@@ -111,6 +111,42 @@ async def test_refuses_non_file_and_inline_attachments() -> None:
 
 
 @pytest.mark.asyncio
+async def test_metadata_uses_select_and_oversize_refused_before_content() -> None:
+    def boom(r: httpx.Request) -> httpx.Response:
+        raise AssertionError("no upload")
+
+    c = _client()
+    out = json.loads(await _call(REL, boom, client=c, settings=_S(max_attachment_upload_bytes=5)))
+    assert out["error"] == "too_large"
+    select = c.get_attachment.await_args.kwargs["select"]
+    assert "contentBytes" not in select
+    assert set(select.split(",")) == {"id", "size", "isInline"}
+    c.get_attachment_raw_bytes.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_upload_session_for_large_files() -> None:
+    big = b"x" * 4_000_001
+    seen: list[httpx.Request] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        seen.append(r)
+        if r.url.path.endswith("/createUploadSession"):
+            return httpx.Response(200, json={"uploadUrl": "https://up.example.net/s"})
+        return httpx.Response(201, json={"name": "n", "size": len(big), "webUrl": "https://sp/b"})
+
+    out = json.loads(await _call(REL, handler, client=_client(data=big)))
+    assert out["saved"] is True and out["size"] == len(big)
+    assert json.loads(seen[0].content) == {"item": {"@microsoft.graph.conflictBehavior": "fail"}}
+
+    def conflict(r: httpx.Request) -> httpx.Response:
+        return httpx.Response(409, json={"error": {"message": REL}})
+
+    out = json.loads(await _call(REL, conflict, client=_client(data=big)))
+    assert out["error"] == "already_exists"
+
+
+@pytest.mark.asyncio
 async def test_too_large_by_cap() -> None:
     def boom(r: httpx.Request) -> httpx.Response:
         raise AssertionError("no upload")

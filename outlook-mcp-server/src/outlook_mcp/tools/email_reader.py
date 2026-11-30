@@ -967,6 +967,9 @@ def _drive_error(kind: str, message: str) -> str:
     return json.dumps({"error": kind, "message": message})
 
 
+_DRIVE_META_SELECT = "id,size,isInline"  # never contentBytes: size is checked before any download
+
+
 async def save_attachment_to_drive(message_id: str, attachment_id: str, path: str, ctx: Context) -> str:
     """Save one file attachment into the configured document library, create-only.
 
@@ -981,8 +984,8 @@ async def save_attachment_to_drive(message_id: str, attachment_id: str, path: st
         return _drive_error("configuration_error", "drive attachments are not configured")
     try:
         rel = normalize_drive_path(path)
-    except ValueError as e:
-        return _drive_error("invalid_path", str(e))
+    except ValueError:
+        return _drive_error("invalid_path", "the path is not valid for the library")
 
     try:
         client = make_graph_client(ctx)
@@ -993,7 +996,7 @@ async def save_attachment_to_drive(message_id: str, attachment_id: str, path: st
     await tool_log_info(ctx, f"save_attachment_to_drive: start message_id={_preview(message_id)}")
     read_failed = _drive_error("graph_error", "the attachment could not be read")
     try:
-        meta = await client.get_attachment(message_id, attachment_id)
+        meta = await client.get_attachment(message_id, attachment_id, select=_DRIVE_META_SELECT)
         if meta.get("@odata.type") != "#microsoft.graph.fileAttachment" or meta.get("isInline"):
             return _drive_error(
                 "validation_error", "only regular file attachments can be saved (not inline, item or reference)"
@@ -1017,11 +1020,11 @@ async def save_attachment_to_drive(message_id: str, attachment_id: str, path: st
         result = await upload_drive_file_create_only(rel, raw)
     except FileExistsError:
         return _drive_error("already_exists", "a file already exists at this path; nothing was overwritten")
-    except DriveError as e:
+    except DriveError:
         await tool_log_warning(ctx, "save_attachment_to_drive: drive_error")
-        return _drive_error("graph_error", str(e))
-    except ValueError as e:
-        return _drive_error("invalid_path", str(e))
+        return _drive_error("graph_error", "the file could not be written to the library")
+    except ValueError:
+        return _drive_error("invalid_path", "the path is not valid for the library")
 
     await tool_log_info(ctx, "save_attachment_to_drive: complete")
     return json.dumps(

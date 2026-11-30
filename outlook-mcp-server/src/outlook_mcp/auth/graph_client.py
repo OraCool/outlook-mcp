@@ -370,13 +370,19 @@ class GraphMailClient:
             start = end
         return result
 
-    async def get_attachment(self, message_id: str, attachment_id: str) -> dict[str, Any]:
-        """GET /messages/{id}/attachments/{attachmentId} — metadata (small files include contentBytes)."""
+    async def get_attachment(self, message_id: str, attachment_id: str, select: str | None = None) -> dict[str, Any]:
+        """GET /messages/{id}/attachments/{attachmentId} — metadata (small files include contentBytes).
+
+        ``select`` is an OData ``$select`` list; use it to keep ``contentBytes`` out of the response.
+        """
         enc = _encode_message_id_for_path(message_id)
         aenc = _encode_attachment_id_for_path(attachment_id)
         base = self._user_prefix()
         async with self._client() as c:
-            r = await c.get(f"{base}/messages/{enc}/attachments/{aenc}")
+            if select:
+                r = await c.get(f"{base}/messages/{enc}/attachments/{aenc}", params={"$select": select})
+            else:
+                r = await c.get(f"{base}/messages/{enc}/attachments/{aenc}")
             r.raise_for_status()
             return r.json()
 

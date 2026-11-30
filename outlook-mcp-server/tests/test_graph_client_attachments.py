@@ -149,3 +149,13 @@ async def test_list_attachments_without_select_omits_param() -> None:
         await client.list_attachments("msg-1")
     kwargs = http.get.await_args.kwargs
     assert kwargs.get("params") is None
+
+
+@pytest.mark.asyncio
+async def test_get_attachment_select_sends_odata_select() -> None:
+    got = _response(json_body={"id": "att-1", "size": 5})
+    http = _fake_http(get=got)
+    client = GraphMailClient("tok")
+    with patch.object(GraphMailClient, "_client", return_value=http):
+        await client.get_attachment("msg-1", "att-1", select="id,size")
+    assert http.get.await_args.kwargs["params"] == {"$select": "id,size"}
