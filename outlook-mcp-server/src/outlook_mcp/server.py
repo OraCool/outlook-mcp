@@ -274,6 +274,25 @@ def build_mcp(_extra_tools: Callable[[Any], None] | None = None) -> MCPServer:
         """
         return await email_reader.save_attachment_to_storage(message_id, attachment_id, key, ctx)
 
+    @tool(
+        requires_writes=True,
+        condition=bool(s.enable_write_operations and drive_enabled(s)),
+        reason=(
+            "ATTACHMENT_DRIVE_ID (with GRAPH_APPLICATION_CREDENTIAL=managed_identity, "
+            "GRAPH_TRUST_REQUEST_HEADERS=false) and ENABLE_WRITE_OPERATIONS=true are required"
+        ),
+    )
+    async def save_attachment_to_drive(message_id: str, attachment_id: str, path: str, ctx: Context) -> str:
+        """Save one file attachment into the configured document library (create-only).
+
+        ``path`` is the full file path inside the library, file name included, e.g.
+        ``Folder/2026/file.pdf`` (relative to the library root; no leading ``/``, ``..`` or
+        segment ending in ``.``). An existing file is never replaced (``already_exists``).
+        Inline, item and reference attachments are refused. Returns ``{"saved", "name", "size",
+        "web_url"}``. Requires ENABLE_WRITE_OPERATIONS=true.
+        """
+        return await email_reader.save_attachment_to_drive(message_id, attachment_id, path, ctx)
+
     @tool()
     async def list_master_categories(ctx: Context, top: int = 500) -> str:
         """List Outlook master categories (display name and color) for the signed-in user.

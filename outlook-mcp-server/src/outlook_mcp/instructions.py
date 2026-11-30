@@ -45,6 +45,10 @@ _LINES: tuple[tuple[frozenset[str], str], ...] = (
         'means queued, not delivered. Names ending with "." are refused.',
     ),
     (
+        frozenset({"save_attachment_to_drive"}),
+        "save_attachment_to_drive: create-only; an existing file is never replaced.",
+    ),
+    (
         frozenset({"save_attachment_to_path"}),
         "save_attachment_to_path (local only): writes to the server's own disk.",
     ),
