@@ -9,6 +9,7 @@ overwrite (``conflictBehavior=fail``); there is no delete.
 from __future__ import annotations
 
 import asyncio
+import logging
 import unicodedata
 from typing import Any
 from urllib.parse import quote
@@ -31,6 +32,8 @@ _REDIRECTS = (301, 302, 303, 307, 308)
 
 NOT_CONFIGURED = "drive attachments are not configured"
 
+log = logging.getLogger(__name__)
+
 
 class DriveError(ValueError):
     """A drive operation failed. ``str(e)`` is a fixed text without paths, names or Graph bodies."""
@@ -43,11 +46,24 @@ def drive_enabled(settings: Any) -> bool:
     too (``GRAPH_TRUST_REQUEST_HEADERS=false``); otherwise a caller with a header token could pull
     library files into a mailbox of their choosing.
     """
-    return (
+    if not (
         bool(str(getattr(settings, "attachment_drive_id", "") or "").strip())
         and getattr(settings, "graph_application_credential", "") == "managed_identity"
         and getattr(settings, "graph_trust_request_headers", True) is False
-    )
+    ):
+        return False
+    try:
+        _root(settings)
+    except ValueError:
+        log.warning("ATTACHMENT_DRIVE_ROOT is invalid; drive attachments are disabled")
+        return False
+    return True
+
+
+def _root(settings: Any) -> str:
+    """The configured root (NFC, no surrounding '/'), validated with the path rules; '' = drive root."""
+    root = str(getattr(settings, "attachment_drive_root", "") or "").strip("/")
+    return normalize_drive_path(root) if root else ""
 
 
 def normalize_drive_path(raw: str) -> str:
@@ -87,8 +103,7 @@ def _config() -> tuple[str, str, str]:
     s = get_settings()
     if not drive_enabled(s):
         raise DriveError(NOT_CONFIGURED)
-    root = unicodedata.normalize("NFC", s.attachment_drive_root or "").strip("/")
-    return s.attachment_drive_id.strip(), root, s.azure_client_id
+    return s.attachment_drive_id.strip(), _root(s), s.azure_client_id
 
 
 def _addr(drive_id: str, root: str, rel: str, suffix: str = "") -> str:
@@ -117,11 +132,11 @@ def _json(resp: httpx.Response, what: str) -> dict[str, Any]:
 
 async def _stream_get(
     http: httpx.AsyncClient, url: str, headers: dict[str, str], max_bytes: int
-) -> tuple[int, str, bytes]:
+) -> tuple[int, str, bytearray]:
     """GET with a running byte cap. Returns ``(status, location, body)``; body only on 2xx."""
     async with http.stream("GET", url, headers=headers) as resp:
         if not 200 <= resp.status_code < 300:
-            return resp.status_code, resp.headers.get("Location", ""), b""
+            return resp.status_code, resp.headers.get("Location", ""), bytearray()
         length = resp.headers.get("Content-Length", "")
         if length.isdigit() and int(length) > max_bytes:
             raise DriveError("drive attachment too large")
@@ -130,16 +145,20 @@ async def _stream_get(
             buf += chunk
             if len(buf) > max_bytes:
                 raise DriveError("drive attachment too large")
-        return resp.status_code, "", bytes(buf)
+        # The bytearray itself (bytes-like) is returned: copying it to bytes would double the peak memory.
+        return resp.status_code, "", buf
 
 
-async def download_drive_file(rel: str, *, max_bytes: int) -> tuple[str, bytes]:
-    """Return ``(name, bytes)`` of the file at ``rel`` (relative to the configured root).
+async def download_drive_file(rel: str, *, max_bytes: int) -> tuple[str, bytes | bytearray]:
+    """Return ``(name, content)`` of the file at ``rel`` (relative to the configured root).
 
-    Raises ``DriveError`` (fixed messages) or ``ValueError`` for an invalid path.
+    ``content`` is bytes-like (a ``bytearray``, not copied). ``max_bytes <= 0`` is refused as too large
+    before any request. Raises ``DriveError`` (fixed messages) or ``ValueError`` for an invalid path.
     """
     drive_id, root, client_id = _config()
     rel = normalize_drive_path(rel)
+    if max_bytes <= 0:
+        raise DriveError("drive attachment too large")
     what = "drive attachment could not be read"
     token = await _token(client_id, what)
     auth = {"Authorization": f"Bearer {token}"}
@@ -171,6 +190,8 @@ async def download_drive_file(rel: str, *, max_bytes: int) -> tuple[str, bytes]:
                 raise DriveError(f"{what} (HTTP {status})")
     except httpx.HTTPError as e:
         raise DriveError(f"{what} ({type(e).__name__})") from None
+    if not body:
+        raise DriveError("drive attachment is empty")
     name = unicodedata.normalize("NFC", str(meta.get("name") or rel.rsplit("/", 1)[-1]))
     return name, body
 

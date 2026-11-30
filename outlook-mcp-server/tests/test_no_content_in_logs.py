@@ -191,6 +191,53 @@ async def test_no_drive_paths_or_names_in_logs(caplog: pytest.LogCaptureFixture)
     assert _leaked(caplog) == []
 
 
+@pytest.mark.asyncio
+async def test_http_client_request_logs_never_carry_drive_paths(caplog: pytest.LogCaptureFixture) -> None:
+    """httpx/httpcore log request URLs (drive paths) at INFO/DEBUG; the server's logging setup silences them."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(":/content"):
+            return httpx.Response(200, content=PDF)
+        return httpx.Response(200, json={"name": "f.pdf", "size": len(PDF), "file": {}})
+
+    s = _SDrive()
+
+    async def run() -> None:
+        with (
+            patch("outlook_mcp.storage.drive.get_settings", return_value=s),
+            patch("outlook_mcp.storage.drive.get_managed_identity_token", return_value=("tok", 9)),
+            patch(
+                "outlook_mcp.storage.drive._http_client",
+                lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            ),
+        ):
+            from outlook_mcp.storage.drive import download_drive_file
+
+            await download_drive_file(f"{MARKER}/f.pdf", max_bytes=len(PDF))
+
+    def path_records() -> list[str]:
+        return [r.getMessage() for r in caplog.records if MARKER in r.getMessage()]
+
+    caplog.set_level(logging.DEBUG)
+    noisy = [logging.getLogger(n) for n in ("httpx", "httpcore")]
+    saved = [lg.level for lg in noisy]
+    try:
+        # Without the setup the libraries do log the URL (so the assertion below is meaningful).
+        for lg in noisy:
+            lg.setLevel(logging.NOTSET)
+        await run()
+        assert path_records(), "expected httpx to log request URLs when left at its default level"
+        caplog.clear()
+
+        server.build_mcp()
+        assert all(lg.level == logging.WARNING for lg in noisy)
+        await run()
+        assert path_records() == []
+    finally:
+        for lg, level in zip(noisy, saved, strict=True):
+            lg.setLevel(level)
+
+
 def test_log_level_default_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("LOG_LEVEL", raising=False)
     root, pkg = logging.getLogger(), logging.getLogger("outlook_mcp")

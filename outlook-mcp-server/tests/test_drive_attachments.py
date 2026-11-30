@@ -313,3 +313,102 @@ def test_instructions_drive_line_only_when_configured() -> None:
     assert "drive_path" not in build_instructions({"list_inbox"}, drive_attachments=True)
     assert drive.drive_enabled(_S()) is True
     assert drive.drive_enabled(_SNoDrive()) is False
+
+
+def _sized_handler(seen: list[httpx.Request], sizes: dict[str, int]):
+    """Metadata/content for files named in ``sizes`` (last segment -> byte size)."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        path = request.url.path
+        content = path.endswith(":/content")
+        name = path.removesuffix(":/content").removesuffix(":").rsplit("/", 1)[-1]
+        n = sizes[name]
+        if content:
+            return httpx.Response(200, content=b"x" * n)
+        return httpx.Response(200, json={"name": name, "size": n, "file": {}})
+
+    return handler
+
+
+@pytest.mark.asyncio
+async def test_total_budget_across_drive_files_second_download_not_started() -> None:
+    seen: list[httpx.Request] = []
+    client = _draft_client()
+    p = _patches(_S(max_attachment_upload_bytes=30), _sized_handler(seen, {"a.pdf": 20, "b.pdf": 20}), client)
+    with p[0], p[1], p[2], p[3], p[4]:
+        out = json.loads(
+            await create_draft(
+                ctx=None, subject="S", body_text="B", attachments=[{"drive_path": "a.pdf"}, {"drive_path": "b.pdf"}]
+            )
+        )
+    assert out == {"error": "validation_error", "message": "drive attachment too large"}
+    contents = [r.url.path for r in seen if r.url.path.endswith(":/content")]
+    assert contents == ["/v1.0/drives/drive-abc/root:/Shared Files/Out/a.pdf:/content"]
+    client.create_message_draft.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_total_budget_exhausted_no_request_for_next_drive_file() -> None:
+    seen: list[httpx.Request] = []
+    p = _patches(_S(max_attachment_upload_bytes=20), _sized_handler(seen, {"a.pdf": 20, "b.pdf": 1}), _draft_client())
+    with p[0], p[1], p[2], p[3], p[4]:
+        out = json.loads(
+            await create_draft(
+                ctx=None, subject="S", body_text="B", attachments=[{"drive_path": "a.pdf"}, {"drive_path": "b.pdf"}]
+            )
+        )
+    assert out == {"error": "validation_error", "message": "drive attachment too large"}
+    assert not any("b.pdf" in r.url.path for r in seen)
+
+
+@pytest.mark.asyncio
+async def test_total_budget_counts_inline_and_local_files(tmp_path) -> None:
+    f = tmp_path / "local.bin"
+    f.write_bytes(b"y" * 10)
+    seen: list[httpx.Request] = []
+    p = _patches(_S(max_attachment_upload_bytes=25), _sized_handler(seen, {"a.pdf": 10}), _draft_client())
+    atts = [
+        {"filename": "i.txt", "content_base64": base64.b64encode(b"z" * 10).decode()},
+        {"file_path": str(f)},
+        {"drive_path": "a.pdf"},
+    ]
+    with p[0], p[1], p[2], p[3], p[4]:
+        out = json.loads(await create_draft(ctx=None, subject="S", body_text="B", attachments=atts))
+    assert out == {"error": "validation_error", "message": "drive attachment too large"}
+    assert not any(r.url.path.endswith(":/content") for r in seen)
+    # Local entries alone over the budget: a total message without names, no drive request at all.
+    seen.clear()
+    p = _patches(_S(max_attachment_upload_bytes=15), _sized_handler(seen, {"a.pdf": 1}), _draft_client())
+    with p[0], p[1], p[2], p[3], p[4]:
+        out = json.loads(await create_draft(ctx=None, subject="S", body_text="B", attachments=atts))
+    assert out == {"error": "validation_error", "message": "Attachments together exceed the 15-byte limit."}
+    assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_empty_drive_file_refused_without_name() -> None:
+    seen: list[httpx.Request] = []
+    client = _draft_client()
+    p = _patches(_S(), _sized_handler(seen, {"Секрет.pdf": 0}), client)
+    with p[0], p[1], p[2], p[3], p[4]:
+        out = json.loads(
+            await create_draft(ctx=None, subject="S", body_text="B", attachments=[{"drive_path": "Секрет.pdf"}])
+        )
+    assert out == {"error": "validation_error", "message": "drive attachment is empty"}
+    client.create_message_draft.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_invalid_drive_root_means_not_configured(caplog: pytest.LogCaptureFixture) -> None:
+    bad_root = "Root/../Other"
+    s = _S(attachment_drive_root=bad_root)
+    seen: list[httpx.Request] = []
+    p = _patches(s, _ok_handler(seen), _draft_client())
+    with p[0], p[1], p[2], p[3], p[4]:
+        out = json.loads(await create_draft(ctx=None, subject="S", body_text="B", attachments=[{"drive_path": "a.pdf"}]))
+    assert out == {"error": "validation_error", "message": "drive attachments are not configured"}
+    assert seen == []
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert warnings and all(bad_root not in m and "Other" not in m for m in warnings)
+    assert drive.drive_enabled(_S(attachment_drive_root="/Ok/Root/")) is True

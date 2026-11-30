@@ -739,9 +739,8 @@ def build_mcp(_extra_tools: Callable[[Any], None] | None = None) -> MCPServer:
     # MCPServer.instructions is a read-only view of the low-level server's plain attribute, which
     # ``initialize`` reads per request; the text depends on the final tool set, so set it here.
     # Guarded by tests/test_server_instructions.py::test_initialize_result_carries_instructions (private SDK attribute).
-    mcp._lowlevel_server.instructions = build_instructions(
-        registered, s.mcp_instructions_append, drive_attachments=drive_enabled(s)
-    )  # noqa: SLF001
+    instructions = build_instructions(registered, s.mcp_instructions_append, drive_attachments=drive_enabled(s))
+    mcp._lowlevel_server.instructions = instructions  # noqa: SLF001
 
     return mcp
 

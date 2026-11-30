@@ -22,6 +22,7 @@ from outlook_mcp.tools._attachments import (
     build_inline_small_attachments_payload,
     has_large_attachment,
     parse_attachment_inputs,
+    resolve_attachment_bytes,
     validate_attachment_limits,
 )
 from outlook_mcp.tools._batch import THROTTLE_ONLY_STATUSES, BatchOutcome, outcome_error_message, run_graph_batch
@@ -106,7 +107,9 @@ async def _parse_and_validate_attachments(attachments: list[dict] | None, s: Any
     """
     try:
         parsed = parse_attachment_inputs(attachments)
-        if parsed and len(parsed) > s.max_attachment_count:
+        if not parsed:
+            return [], None
+        if len(parsed) > s.max_attachment_count:
             raise ValueError(f"At most {s.max_attachment_count} attachments allowed per call, got {len(parsed)}.")
         from_drive = [a for a in parsed if a.drive_path]
         if from_drive:
@@ -117,13 +120,19 @@ async def _parse_and_validate_attachments(attachments: list[dict] | None, s: Any
                     normalize_drive_path(a.drive_path)
                 except ValueError as e:
                     raise ValueError(f"drive_path is invalid: {e}") from None
-            for a in from_drive:
-                _name, data = await download_drive_file(a.drive_path, max_bytes=s.max_attachment_upload_bytes)
-                a.set_content(data)
-        if parsed:
-            validate_attachment_limits(
-                parsed, max_count=s.max_attachment_count, max_bytes=s.max_attachment_upload_bytes
-            )
+        local = [a for a in parsed if not a.drive_path]
+        if local:
+            # Per-file rules (empty, too large, bad base64) before any drive download.
+            validate_attachment_limits(local, max_count=s.max_attachment_count, max_bytes=s.max_attachment_upload_bytes)
+        budget = s.max_attachment_upload_bytes
+        total = sum(len(resolve_attachment_bytes(a)) for a in local)
+        if total > budget:
+            raise ValueError(f"Attachments together exceed the {budget}-byte limit.")
+        for a in from_drive:
+            # Each download is capped by what is left of the total budget.
+            _name, data = await download_drive_file(a.drive_path, max_bytes=budget - total)
+            a.set_content(data)
+            total += len(data)
         return parsed, None
     except ValueError as e:
         return [], {"error": "validation_error", "message": str(e)}

@@ -220,7 +220,10 @@ class Settings(BaseSettings):
         default=150 * 1024 * 1024,
         ge=1,
         validation_alias=AliasChoices("MAX_ATTACHMENT_UPLOAD_BYTES", "max_attachment_upload_bytes"),
-        description="Reject any single outgoing attachment larger than this (Graph's practical ceiling is ~150MB).",
+        description=(
+            "Max bytes of any single outgoing attachment and of all attachments of one call together "
+            "(Graph's practical ceiling is ~150MB)."
+        ),
     )
     max_attachment_count: int = Field(
         default=10,
