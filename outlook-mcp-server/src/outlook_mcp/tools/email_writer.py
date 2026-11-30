@@ -121,6 +121,9 @@ async def _parse_and_validate_attachments(attachments: list[dict] | None, s: Any
                 except ValueError as e:
                     raise ValueError(f"drive_path is invalid: {e}") from None
         local = [a for a in parsed if not a.drive_path]
+        for a in local:
+            # Decode / read once; every later step reuses these bytes.
+            a.set_content(resolve_attachment_bytes(a))
         if local:
             # Per-file rules (empty, too large, bad base64) before any drive download.
             validate_attachment_limits(local, max_count=s.max_attachment_count, max_bytes=s.max_attachment_upload_bytes)

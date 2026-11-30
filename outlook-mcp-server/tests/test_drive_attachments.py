@@ -412,3 +412,49 @@ async def test_invalid_drive_root_means_not_configured(caplog: pytest.LogCapture
     warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
     assert warnings and all(bad_root not in m and "Other" not in m for m in warnings)
     assert drive.drive_enabled(_S(attachment_drive_root="/Ok/Root/")) is True
+
+
+@pytest.mark.asyncio
+async def test_large_drive_file_real_upload_session_over_mock_transport() -> None:
+    """A drive file > 3 MB goes through the REAL upload_large_attachment / upload_session_chunk."""
+    from outlook_mcp.auth.graph_client import GraphMailClient
+
+    big = bytes(range(256)) * (13 * 1024 + 7)  # ~3.25 MB, over the 3 MB inline threshold
+    drive_seen: list[httpx.Request] = []
+    graph_seen: list[tuple[str, str, bytes, dict]] = []
+
+    def graph_handler(request: httpx.Request) -> httpx.Response:
+        body = request.read()
+        graph_seen.append((request.method, str(request.url), body, dict(request.headers)))
+        if request.url.path.endswith("/messages"):
+            return httpx.Response(201, json={"id": "draft-1"})
+        if request.url.path.endswith("createUploadSession"):
+            return httpx.Response(200, json={"uploadUrl": "https://outlook.example.net/upload/s1"})
+        if request.url.host == "outlook.example.net":
+            end = int(request.headers["Content-Range"].split(" ")[1].split("/")[0].split("-")[1])
+            if end + 1 == len(big):
+                return httpx.Response(201, json={"id": "att-big", "name": "big.pdf", "size": len(big)})
+            return httpx.Response(202, json={})
+        return httpx.Response(500)
+
+    graph = GraphMailClient("tok")
+    transport = httpx.MockTransport(graph_handler)
+    p = _patches(_S(), _ok_handler(drive_seen, data=big, name="big.pdf"), graph)
+    with (
+        p[0], p[1], p[2], p[3], p[4],
+        patch.object(
+            GraphMailClient,
+            "_client",
+            lambda self: httpx.AsyncClient(base_url="https://graph.microsoft.com/v1.0", transport=transport),
+        ),
+        patch.object(GraphMailClient, "_raw_client", lambda self: httpx.AsyncClient(transport=transport)),
+    ):
+        out = json.loads(
+            await create_draft(ctx=None, subject="S", body_text="B", attachments=[{"drive_path": "a/big.pdf"}])
+        )
+    assert out["ok"] is True, out
+    assert out["attachments"][0]["id"] == "att-big"
+    chunks = [(b, h) for m, u, b, h in graph_seen if "outlook.example.net" in u]
+    assert len(chunks) >= 2
+    assert b"".join(b for b, _ in chunks) == big
+    assert all("authorization" not in h for _, h in chunks)

@@ -337,7 +337,8 @@ class GraphMailClient:
             "Content-Range": f"bytes {start}-{end}/{total_size}",
         }
         async with self._raw_client() as c:
-            return await c.put(upload_url, content=chunk, headers=headers)
+            # bytes(): httpx sends a bytearray/memoryview as a sync iterable, which an AsyncClient rejects.
+            return await c.put(upload_url, content=bytes(chunk), headers=headers)
 
     async def upload_large_attachment(
         self,

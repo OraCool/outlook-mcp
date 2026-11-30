@@ -132,11 +132,11 @@ def _json(resp: httpx.Response, what: str) -> dict[str, Any]:
 
 async def _stream_get(
     http: httpx.AsyncClient, url: str, headers: dict[str, str], max_bytes: int
-) -> tuple[int, str, bytearray]:
+) -> tuple[int, str, bytes]:
     """GET with a running byte cap. Returns ``(status, location, body)``; body only on 2xx."""
     async with http.stream("GET", url, headers=headers) as resp:
         if not 200 <= resp.status_code < 300:
-            return resp.status_code, resp.headers.get("Location", ""), bytearray()
+            return resp.status_code, resp.headers.get("Location", ""), b""
         length = resp.headers.get("Content-Length", "")
         if length.isdigit() and int(length) > max_bytes:
             raise DriveError("drive attachment too large")
@@ -145,14 +145,15 @@ async def _stream_get(
             buf += chunk
             if len(buf) > max_bytes:
                 raise DriveError("drive attachment too large")
-        # The bytearray itself (bytes-like) is returned: copying it to bytes would double the peak memory.
-        return resp.status_code, "", buf
+        # bytes, not the bytearray: httpx treats a bytearray body as a sync iterable and an AsyncClient
+        # then refuses it. The copy is brief; ``buf`` is released when this returns.
+        return resp.status_code, "", bytes(buf)
 
 
-async def download_drive_file(rel: str, *, max_bytes: int) -> tuple[str, bytes | bytearray]:
-    """Return ``(name, content)`` of the file at ``rel`` (relative to the configured root).
+async def download_drive_file(rel: str, *, max_bytes: int) -> tuple[str, bytes]:
+    """Return ``(name, bytes)`` of the file at ``rel`` (relative to the configured root).
 
-    ``content`` is bytes-like (a ``bytearray``, not copied). ``max_bytes <= 0`` is refused as too large
+    ``max_bytes <= 0`` is refused as too large
     before any request. Raises ``DriveError`` (fixed messages) or ``ValueError`` for an invalid path.
     """
     drive_id, root, client_id = _config()

@@ -52,7 +52,7 @@ class AttachmentInput(BaseModel):
     drive_path: str | None = None
     is_inline: bool = False
     content_id: str | None = None
-    _content: bytes | bytearray | None = PrivateAttr(default=None)
+    _content: bytes | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
     def _validate_source_and_filename(self) -> "AttachmentInput":
@@ -68,9 +68,9 @@ class AttachmentInput(BaseModel):
                 raise ValueError("filename is required when content_base64 is used.")
         return self
 
-    def set_content(self, data: bytes | bytearray) -> None:
-        """Store bytes fetched for a ``drive_path`` entry."""
-        self._content = data
+    def set_content(self, data: bytes) -> None:
+        """Store resolved bytes (fetched for ``drive_path``, or decoded/read once for the other sources)."""
+        self._content = bytes(data)
 
 
 def parse_attachment_inputs(raw: list[dict[str, Any]] | None) -> list[AttachmentInput]:
@@ -112,12 +112,12 @@ def read_attachment_file_bytes(file_path: str) -> bytes:
         raise ValueError(f"Could not read attachment file {file_path!r}: {e}") from e
 
 
-def resolve_attachment_bytes(a: AttachmentInput) -> bytes | bytearray:
+def resolve_attachment_bytes(a: AttachmentInput) -> bytes:
     """Decoded content for an attachment, from whichever source (``content_base64``/``file_path``/``drive_path``) it uses."""
-    if a.drive_path:
-        if a._content is None:
-            raise ValueError("drive attachment was not fetched")
+    if a._content is not None:
         return a._content
+    if a.drive_path:
+        raise ValueError("drive attachment was not fetched")
     if a.file_path:
         return read_attachment_file_bytes(a.file_path)
     assert a.content_base64 is not None  # enforced by AttachmentInput's validator
