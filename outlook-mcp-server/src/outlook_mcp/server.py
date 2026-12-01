@@ -379,8 +379,20 @@ def build_mcp(_extra_tools: Callable[[Any], None] | None = None) -> MCPServer:
         content_type: str = "Text",
         save_to_sent_items: bool = True,
         attachments: list[dict] | None = None,
+        signature: str | None = None,
+        layout: str | None = None,
     ) -> str:
         """Send email (requires ENABLE_WRITE_OPERATIONS=true and Mail.Send).
+
+        Layout and signature: ``layout`` is ``"corporate"`` or ``"raw"`` (omitted = the server default, see
+        ``list_signatures``). ``corporate``: Text bodies are converted to HTML (each line break kept, links
+        made clickable); the body is wrapped in the house font; the mailbox's default signature is appended.
+        Graph never adds the Outlook client's own signature, so do not paste one yourself. ``signature``:
+        omitted = the mailbox default, ``"none"`` = no signature, or an id from ``list_signatures`` (an
+        unknown id is refused and nothing is created). A body that already contains a signature (an element
+        with ``data-mcp-signature`` or a configured marker such as the logo URL) is not signed again.
+        ``raw``: the body is sent exactly as given, with no wrapper and no signature. The response reports
+        the ``layout`` and ``signature`` used.
 
         Optional ``attachments``: list of ``{"filename": str | None, "content_type": str | None,
         "content_base64": str | None, "file_path": str | None, "drive_path": str | None, "is_inline": bool}``
@@ -403,6 +415,8 @@ def build_mcp(_extra_tools: Callable[[Any], None] | None = None) -> MCPServer:
             content_type=content_type,
             save_to_sent_items=save_to_sent_items,
             attachments=attachments,
+            signature=signature,
+            layout=layout,
         )
 
     @tool(requires_writes=True)
@@ -421,8 +435,20 @@ def build_mcp(_extra_tools: Callable[[Any], None] | None = None) -> MCPServer:
         cc_addresses: list[str] | None = None,
         bcc_addresses: list[str] | None = None,
         compact: bool = True,
+        signature: str | None = None,
+        layout: str | None = None,
     ) -> str:
         """Create a draft message (requires ENABLE_WRITE_OPERATIONS=true). Nothing is sent.
+
+        Layout and signature: ``layout`` is ``"corporate"`` or ``"raw"`` (omitted = the server default, see
+        ``list_signatures``). ``corporate``: Text bodies are converted to HTML (each line break kept, links
+        made clickable); the body is wrapped in the house font; the mailbox's default signature is appended.
+        Graph never adds the Outlook client's own signature, so do not paste one yourself. ``signature``:
+        omitted = the mailbox default, ``"none"`` = no signature, or an id from ``list_signatures`` (an
+        unknown id is refused and nothing is created). A body that already contains a signature (an element
+        with ``data-mcp-signature`` or a configured marker such as the logo URL) is not signed again.
+        ``raw``: the body is sent exactly as given, with no wrapper and no signature. The response reports
+        the ``layout`` and ``signature`` used.
 
         Optional ``cc_addresses`` / ``bcc_addresses`` (lists of plain addresses; trimmed, validated,
         de-duplicated per list; at most 500 recipients in total across to + cc + bcc). For group
@@ -454,6 +480,8 @@ def build_mcp(_extra_tools: Callable[[Any], None] | None = None) -> MCPServer:
             cc_addresses=cc_addresses,
             bcc_addresses=bcc_addresses,
             compact=compact,
+            signature=signature,
+            layout=layout,
         )
 
     @tool(requires_writes=True)
@@ -708,8 +736,23 @@ def build_mcp(_extra_tools: Callable[[Any], None] | None = None) -> MCPServer:
         comment: str | None = None,
         content_type: str = "Text",
         attachments: list[dict] | None = None,
+        signature: str | None = None,
+        layout: str | None = None,
     ) -> str:
         """Create a reply draft for a message (sender, RE: subject and quoted body pre-filled).
+
+        Layout and signature: ``layout`` is ``"corporate"`` or ``"raw"`` (omitted = the server default, see
+        ``list_signatures``). ``corporate``: Text bodies are converted to HTML (each line break kept, links
+        made clickable); the body is wrapped in the house font; the mailbox's default signature is appended.
+        Graph never adds the Outlook client's own signature, so do not paste one yourself. ``signature``:
+        omitted = the mailbox default, ``"none"`` = no signature, or an id from ``list_signatures`` (an
+        unknown id is refused and nothing is created). A body that already contains a signature (an element
+        with ``data-mcp-signature`` or a configured marker such as the logo URL) is not signed again.
+        ``raw``: the body is sent exactly as given, with no wrapper and no signature. The response reports
+        the ``layout`` and ``signature`` used.
+        In a reply, ``corporate`` puts the wrapped ``comment`` and the signature above the quoted original;
+        the quote keeps its own formatting, and a plain-text original keeps its line breaks. A signature
+        inside the quote (from an earlier message) does not count as "already signed".
 
         ``comment`` pre-fills the reply text. ``content_type``: ``Text`` (default) or ``HTML``
         to send ``comment`` as markup, matching ``create_draft`` / ``send_email``. The quoted
@@ -724,8 +767,25 @@ def build_mcp(_extra_tools: Callable[[Any], None] | None = None) -> MCPServer:
         Requires ENABLE_WRITE_OPERATIONS=true and Mail.ReadWrite.
         """
         return await email_writer.create_reply_draft(
-            ctx, message_id, comment=comment, content_type=content_type, attachments=attachments
+            ctx,
+            message_id,
+            comment=comment,
+            content_type=content_type,
+            attachments=attachments,
+            signature=signature,
+            layout=layout,
         )
+
+    @tool()
+    async def list_signatures(ctx: Context) -> str:
+        """List the signatures this mailbox may use for create_draft / create_reply_draft / send_email.
+
+        Returns ``{configured, layout_default, default, signatures: [{id, language,
+        is_default_for_this_mailbox, preview_text}]}``. ``preview_text`` is the signature as plain text.
+        Pass an ``id`` as ``signature`` (with ``layout="corporate"``); ``"none"`` means no signature.
+        Signatures set in the Outlook client are never added by Graph; only these are.
+        """
+        return await email_writer.list_signatures(ctx)
 
     @tool()
     async def list_folders(ctx: Context, top: int = 100) -> str:

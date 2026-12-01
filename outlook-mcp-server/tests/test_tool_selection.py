@@ -34,6 +34,7 @@ BASELINE = frozenset(
         "list_inbox",
         "list_master_categories",
         "list_message_rules",
+        "list_signatures",
         "mark_as_read",
         "move_email",
         "move_emails",
