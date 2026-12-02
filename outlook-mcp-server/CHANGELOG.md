@@ -2,6 +2,29 @@
 
 All notable changes to `outlook-multi-tenant-mcp`. Versions follow [SemVer](https://semver.org/) (pre-1.0: minor = features).
 
+## 0.16.0 — 2026-11-30
+
+### Added
+- **`save_attachment_to_drive(message_id, attachment_id, path)`**: saves a file attachment straight into the
+  configured OneDrive / SharePoint library, create-only (Graph `conflictBehavior=fail`; an existing file is never
+  replaced and returns `already_exists`). `path` is the full relative file path including the file name, with the
+  same rules as `drive_path`. Result `{"saved", "name", "size", "web_url"}`. Inline, item and reference
+  attachments return `validation_error`; the per-file cap is `MAX_ATTACHMENT_UPLOAD_BYTES`. Registered only when
+  the drive is configured (`ATTACHMENT_DRIVE_ID`, `GRAPH_APPLICATION_CREDENTIAL=managed_identity`,
+  `GRAPH_TRUST_REQUEST_HEADERS=false`) **and** `ENABLE_WRITE_OPERATIONS=true`; honours `MCP_ENABLED_TOOLS` /
+  `MCP_DISABLED_TOOLS`. It replaces the asynchronous blob path (`save_attachment_to_storage`) for such
+  deployments. Paths, file names, subjects and senders are never logged or put into error texts.
+- **`drive_path` attachments** for `send_email` / `create_draft` / `create_reply_draft`: `{"drive_path":
+  "<folder/file.pdf>"}` attaches a file from the library (relative to `ATTACHMENT_DRIVE_ROOT`); the server fetches it
+  with its managed identity. Metadata size is checked before the download and the stream is capped. Empty files
+  are refused. Needs `ATTACHMENT_DRIVE_ID` / `ATTACHMENT_DRIVE_ROOT` (see README).
+
+### Changed
+- **Behaviour change: the attachment size cap is now a total.** `MAX_ATTACHMENT_UPLOAD_BYTES` applies to all
+  attachments of one call together, not only to each file; drive downloads are capped by the remaining budget.
+- `httpx` / `httpcore` log levels are kept at `WARNING` so request lines (which can contain library paths) never
+  reach INFO logs.
+
 ## 0.14.0 — 2026-11-27
 
 ### Added

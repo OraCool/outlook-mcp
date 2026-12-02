@@ -9,10 +9,11 @@ from __future__ import annotations
 import base64
 import binascii
 import mimetypes
+import unicodedata
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel, ValidationError, model_validator
+from pydantic import BaseModel, PrivateAttr, ValidationError, model_validator
 
 if TYPE_CHECKING:
     from outlook_mcp.auth.graph_client import GraphMailClient
@@ -38,27 +39,38 @@ class AttachmentInput(BaseModel):
 
     Content comes from exactly one of ``content_base64`` (the model transcribes the file
     inline — fine for small files, but forces the model to generate one output token per
-    base64 character for anything large) or ``file_path`` (the server reads the file itself
-    from local disk — the model just passes a path, no matter the file's size).
+    base64 character for anything large), ``file_path`` (the server reads the file itself
+    from local disk — the model just passes a path, no matter the file's size) or
+    ``drive_path`` (the server fetches the file from the configured OneDrive/SharePoint drive;
+    the bytes are resolved asynchronously by the caller and stored with ``set_content``).
     """
 
     filename: str | None = None
     content_type: str | None = None
     content_base64: str | None = None
     file_path: str | None = None
+    drive_path: str | None = None
     is_inline: bool = False
     content_id: str | None = None
+    _content: bytes | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
     def _validate_source_and_filename(self) -> "AttachmentInput":
-        if bool(self.content_base64) == bool(self.file_path):
-            raise ValueError("Exactly one of content_base64 or file_path must be provided.")
+        sources = [bool(self.content_base64), bool(self.file_path), bool(self.drive_path)]
+        if sources.count(True) != 1:
+            raise ValueError("Exactly one of content_base64, file_path or drive_path must be provided.")
         if not self.filename:
             if self.file_path:
                 self.filename = Path(self.file_path).name
+            elif self.drive_path:
+                self.filename = unicodedata.normalize("NFC", self.drive_path).rstrip("/").rsplit("/", 1)[-1]
             else:
                 raise ValueError("filename is required when content_base64 is used.")
         return self
+
+    def set_content(self, data: bytes) -> None:
+        """Store resolved bytes (fetched for ``drive_path``, or decoded/read once for the other sources)."""
+        self._content = bytes(data)
 
 
 def parse_attachment_inputs(raw: list[dict[str, Any]] | None) -> list[AttachmentInput]:
@@ -68,7 +80,9 @@ def parse_attachment_inputs(raw: list[dict[str, Any]] | None) -> list[Attachment
     try:
         return [AttachmentInput.model_validate(item) for item in raw]
     except ValidationError as e:
-        raise ValueError(f"Invalid attachment: {e}") from e
+        # Only the reasons: pydantic's full text echoes the input (paths, base64 content).
+        reasons = "; ".join(str(err.get("msg", "")).removeprefix("Value error, ") for err in e.errors())
+        raise ValueError(f"Invalid attachment: {reasons}") from None
 
 
 def decode_attachment_base64(content_base64: str) -> bytes:
@@ -99,7 +113,11 @@ def read_attachment_file_bytes(file_path: str) -> bytes:
 
 
 def resolve_attachment_bytes(a: AttachmentInput) -> bytes:
-    """Decoded content for an attachment, from whichever source (``content_base64``/``file_path``) it uses."""
+    """Decoded content for an attachment, from whichever source (``content_base64``/``file_path``/``drive_path``) it uses."""
+    if a._content is not None:
+        return a._content
+    if a.drive_path:
+        raise ValueError("drive attachment was not fetched")
     if a.file_path:
         return read_attachment_file_bytes(a.file_path)
     assert a.content_base64 is not None  # enforced by AttachmentInput's validator

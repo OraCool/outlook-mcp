@@ -15,11 +15,14 @@ import httpx
 from outlook_mcp.auth.graph_client import MailFolderAmbiguousError, MailFolderNotFoundError
 from outlook_mcp.auth.token_handler import GRAPH_AUTH_ERRORS
 from outlook_mcp.config import get_settings
+from outlook_mcp.storage.drive import NOT_CONFIGURED as DRIVE_NOT_CONFIGURED
+from outlook_mcp.storage.drive import download_drive_file, drive_enabled, normalize_drive_path
 from outlook_mcp.tools._attachments import (
     attach_files_to_message,
     build_inline_small_attachments_payload,
     has_large_attachment,
     parse_attachment_inputs,
+    resolve_attachment_bytes,
     validate_attachment_limits,
 )
 from outlook_mcp.tools._batch import THROTTLE_ONLY_STATUSES, BatchOutcome, outcome_error_message, run_graph_batch
@@ -95,14 +98,44 @@ async def set_message_categories(ctx: Context, message_id: str, categories: list
         return json.dumps({"error": "network_error", "message": sanitize_client_error_message(str(e))})
 
 
-def _parse_and_validate_attachments(attachments: list[dict] | None, s: Any) -> tuple[list, dict | None]:
-    """Validate a tool's ``attachments`` argument. Returns ``(parsed, None)`` or ``([], error_json)``."""
+async def _parse_and_validate_attachments(attachments: list[dict] | None, s: Any) -> tuple[list, dict | None]:
+    """Validate a tool's ``attachments`` argument. Returns ``(parsed, None)`` or ``([], error_json)``.
+
+    ``drive_path`` entries are fetched here (managed identity), so the rest of the pipeline sees bytes
+    exactly like a decoded ``content_base64`` entry. Their error messages are fixed texts without the
+    path, the file name or Graph's response body.
+    """
     try:
         parsed = parse_attachment_inputs(attachments)
-        if parsed:
-            validate_attachment_limits(
-                parsed, max_count=s.max_attachment_count, max_bytes=s.max_attachment_upload_bytes
-            )
+        if not parsed:
+            return [], None
+        if len(parsed) > s.max_attachment_count:
+            raise ValueError(f"At most {s.max_attachment_count} attachments allowed per call, got {len(parsed)}.")
+        from_drive = [a for a in parsed if a.drive_path]
+        if from_drive:
+            if not drive_enabled(s):
+                raise ValueError(DRIVE_NOT_CONFIGURED)
+            for a in from_drive:
+                try:
+                    normalize_drive_path(a.drive_path)
+                except ValueError as e:
+                    raise ValueError(f"drive_path is invalid: {e}") from None
+        local = [a for a in parsed if not a.drive_path]
+        for a in local:
+            # Decode / read once; every later step reuses these bytes.
+            a.set_content(resolve_attachment_bytes(a))
+        if local:
+            # Per-file rules (empty, too large, bad base64) before any drive download.
+            validate_attachment_limits(local, max_count=s.max_attachment_count, max_bytes=s.max_attachment_upload_bytes)
+        budget = s.max_attachment_upload_bytes
+        total = sum(len(resolve_attachment_bytes(a)) for a in local)
+        if total > budget:
+            raise ValueError(f"Attachments together exceed the {budget}-byte limit.")
+        for a in from_drive:
+            # Each download is capped by what is left of the total budget.
+            _name, data = await download_drive_file(a.drive_path, max_bytes=budget - total)
+            a.set_content(data)
+            total += len(data)
         return parsed, None
     except ValueError as e:
         return [], {"error": "validation_error", "message": str(e)}
@@ -136,7 +169,7 @@ async def send_email(
             }
         )
 
-    parsed_attachments, error = _parse_and_validate_attachments(attachments, s)
+    parsed_attachments, error = await _parse_and_validate_attachments(attachments, s)
     if error:
         return json.dumps(error)
 
@@ -369,7 +402,7 @@ async def create_draft(
             }
         )
 
-    parsed_attachments, error = _parse_and_validate_attachments(attachments, s)
+    parsed_attachments, error = await _parse_and_validate_attachments(attachments, s)
     if error:
         return json.dumps(error)
 
@@ -879,7 +912,7 @@ async def create_reply_draft(
             {"error": "write_disabled", "message": "Set ENABLE_WRITE_OPERATIONS=true to enable create_reply_draft."}
         )
 
-    parsed_attachments, error = _parse_and_validate_attachments(attachments, s)
+    parsed_attachments, error = await _parse_and_validate_attachments(attachments, s)
     if error:
         return json.dumps(error)
 

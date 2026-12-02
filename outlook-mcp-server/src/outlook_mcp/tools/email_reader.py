@@ -16,6 +16,12 @@ from outlook_mcp.auth.graph_client import MailFolderAmbiguousError, MailFolderNo
 from outlook_mcp.auth.managed_identity import ManagedIdentityError, get_managed_identity_token
 from outlook_mcp.auth.token_handler import GRAPH_AUTH_ERRORS
 from outlook_mcp.config import get_settings
+from outlook_mcp.storage.drive import (
+    DriveError,
+    drive_enabled,
+    normalize_drive_path,
+    upload_drive_file_create_only,
+)
 from outlook_mcp.storage.azure_blob import (
     STORAGE_RESOURCE,
     StorageConfigError,
@@ -955,6 +961,80 @@ async def save_attachment_to_storage(message_id: str, attachment_id: str, key: s
 
     await tool_log_info(ctx, "save_attachment_to_storage: complete")
     return json.dumps({"ok": True, "queued": True, "key": norm_key, "bytes": len(raw_bytes)})
+
+
+def _drive_error(kind: str, message: str) -> str:
+    return json.dumps({"error": kind, "message": message})
+
+
+_DRIVE_META_SELECT = "id,size,isInline"  # never contentBytes: size is checked before any download
+
+
+async def save_attachment_to_drive(message_id: str, attachment_id: str, path: str, ctx: Context) -> str:
+    """Save one file attachment into the configured document library, create-only.
+
+    ``path`` is the full file path relative to the library root (file name included). An existing
+    file is never replaced. Inline, item and reference attachments are refused. Neither the path,
+    the attachment name nor any other mail content is logged or put into error texts.
+    """
+    s = get_settings()
+    if not s.enable_write_operations:
+        return _drive_error("write_disabled", "Set ENABLE_WRITE_OPERATIONS=true to enable save_attachment_to_drive.")
+    if not drive_enabled(s):
+        return _drive_error("configuration_error", "drive attachments are not configured")
+    try:
+        rel = normalize_drive_path(path)
+    except ValueError:
+        return _drive_error("invalid_path", "the path is not valid for the library")
+
+    try:
+        client = make_graph_client(ctx)
+    except GRAPH_AUTH_ERRORS as e:
+        return json.dumps(tool_error_token(e))
+
+    cap = s.max_attachment_upload_bytes
+    await tool_log_info(ctx, f"save_attachment_to_drive: start message_id={_preview(message_id)}")
+    read_failed = _drive_error("graph_error", "the attachment could not be read")
+    try:
+        meta = await client.get_attachment(message_id, attachment_id, select=_DRIVE_META_SELECT)
+        if meta.get("@odata.type") != "#microsoft.graph.fileAttachment" or meta.get("isInline"):
+            return _drive_error(
+                "validation_error", "only regular file attachments can be saved (not inline, item or reference)"
+            )
+        size = meta.get("size")
+        if isinstance(size, int) and size > cap:
+            return _drive_error("too_large", "the attachment is larger than the allowed size")
+        raw, _ct = await client.get_attachment_raw_bytes(message_id, attachment_id)
+    except httpx.HTTPStatusError as e:
+        await tool_log_warning(ctx, f"save_attachment_to_drive: http_error status={e.response.status_code}")
+        return read_failed
+    except httpx.HTTPError as e:
+        await tool_log_warning(ctx, f"save_attachment_to_drive: network_error {type(e).__name__}")
+        return read_failed
+    if len(raw) > cap:
+        return _drive_error("too_large", "the attachment is larger than the allowed size")
+    if not raw:
+        return _drive_error("validation_error", "the attachment is empty")
+
+    try:
+        result = await upload_drive_file_create_only(rel, raw)
+    except FileExistsError:
+        return _drive_error("already_exists", "a file already exists at this path; nothing was overwritten")
+    except DriveError:
+        await tool_log_warning(ctx, "save_attachment_to_drive: drive_error")
+        return _drive_error("graph_error", "the file could not be written to the library")
+    except ValueError:
+        return _drive_error("invalid_path", "the path is not valid for the library")
+
+    await tool_log_info(ctx, "save_attachment_to_drive: complete")
+    return json.dumps(
+        {
+            "saved": True,
+            "name": rel.rsplit("/", 1)[-1],
+            "size": int(result.get("size") or len(raw)),
+            "web_url": result.get("web_url", ""),
+        }
+    )
 
 
 async def list_master_categories(ctx: Context, top: int = 500) -> str:

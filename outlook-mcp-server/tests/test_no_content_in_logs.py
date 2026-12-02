@@ -146,6 +146,98 @@ async def test_no_names_or_queries_in_logs(caplog: pytest.LogCaptureFixture) -> 
     assert _leaked(caplog) == []
 
 
+class _SDrive(_S):
+    graph_application_credential: str = "managed_identity"
+    attachment_drive_id: str = "drive-1"
+    attachment_drive_root: str = f"Root {MARKER}"
+
+
+@pytest.mark.asyncio
+async def test_no_drive_paths_or_names_in_logs(caplog: pytest.LogCaptureFixture) -> None:
+    """drive_path attachments: neither the path, the file name nor Graph's body reach logs or errors."""
+    client = _client()
+    client.create_message_draft = AsyncMock(return_value={"id": "draft-1"})
+    client.add_attachment_small = AsyncMock(
+        side_effect=lambda mid, **kw: {"id": "a1", "name": kw["name"], "size": 1, "contentType": kw["content_type"]}
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "missing" in request.url.path:
+            return httpx.Response(404, json={"error": {"message": f"{MARKER} not found"}})
+        if request.url.path.endswith(":/content"):
+            return httpx.Response(200, content=PDF)
+        return httpx.Response(200, json={"name": f"{MARKER}.pdf", "size": len(PDF), "file": {}})
+
+    caplog.set_level(logging.DEBUG)
+    s = _SDrive()
+    with (
+        patch("outlook_mcp.tools.email_writer.get_settings", return_value=s),
+        patch("outlook_mcp.storage.drive.get_settings", return_value=s),
+        patch("outlook_mcp.tools.email_writer.make_graph_client", return_value=client),
+        patch("outlook_mcp.storage.drive.get_managed_identity_token", return_value=("tok", 9)),
+        patch(
+            "outlook_mcp.storage.drive._http_client",
+            lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        ),
+    ):
+        ok = await email_writer.create_draft(
+            ctx=None, subject="S", body_text="B", attachments=[{"drive_path": f"{MARKER}/{MARKER}.pdf"}]
+        )
+        missing = await email_writer.create_draft(
+            ctx=None, subject="S", body_text="B", attachments=[{"drive_path": f"{MARKER}/missing.pdf"}]
+        )
+    assert json.loads(ok)["ok"] is True
+    assert json.loads(missing) == {"error": "validation_error", "message": "drive attachment not found"}
+    assert _leaked(caplog) == []
+
+
+@pytest.mark.asyncio
+async def test_http_client_request_logs_never_carry_drive_paths(caplog: pytest.LogCaptureFixture) -> None:
+    """httpx/httpcore log request URLs (drive paths) at INFO/DEBUG; the server's logging setup silences them."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(":/content"):
+            return httpx.Response(200, content=PDF)
+        return httpx.Response(200, json={"name": "f.pdf", "size": len(PDF), "file": {}})
+
+    s = _SDrive()
+
+    async def run() -> None:
+        with (
+            patch("outlook_mcp.storage.drive.get_settings", return_value=s),
+            patch("outlook_mcp.storage.drive.get_managed_identity_token", return_value=("tok", 9)),
+            patch(
+                "outlook_mcp.storage.drive._http_client",
+                lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            ),
+        ):
+            from outlook_mcp.storage.drive import download_drive_file
+
+            await download_drive_file(f"{MARKER}/f.pdf", max_bytes=len(PDF))
+
+    def path_records() -> list[str]:
+        return [r.getMessage() for r in caplog.records if MARKER in r.getMessage()]
+
+    caplog.set_level(logging.DEBUG)
+    noisy = [logging.getLogger(n) for n in ("httpx", "httpcore")]
+    saved = [lg.level for lg in noisy]
+    try:
+        # Without the setup the libraries do log the URL (so the assertion below is meaningful).
+        for lg in noisy:
+            lg.setLevel(logging.NOTSET)
+        await run()
+        assert path_records(), "expected httpx to log request URLs when left at its default level"
+        caplog.clear()
+
+        server.build_mcp()
+        assert all(lg.level == logging.WARNING for lg in noisy)
+        await run()
+        assert path_records() == []
+    finally:
+        for lg, level in zip(noisy, saved, strict=True):
+            lg.setLevel(level)
+
+
 def test_log_level_default_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("LOG_LEVEL", raising=False)
     root, pkg = logging.getLogger(), logging.getLogger("outlook_mcp")
