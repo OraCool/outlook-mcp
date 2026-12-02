@@ -101,6 +101,11 @@ class GraphMailClient:
         self._http_timeout = http_timeout
         self._mailbox = (mailbox or "").strip() or None
 
+    @property
+    def mailbox(self) -> str | None:
+        """The mailbox this client acts on in application mode (``None`` = delegated ``/me``)."""
+        return self._mailbox
+
     def _user_prefix(self) -> str:
         if not self._mailbox:
             return "/me"

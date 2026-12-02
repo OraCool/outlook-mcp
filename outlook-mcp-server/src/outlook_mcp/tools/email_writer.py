@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import unicodedata
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -25,8 +26,17 @@ from outlook_mcp.tools._attachments import (
     resolve_attachment_bytes,
     validate_attachment_limits,
 )
+from outlook_mcp.storage.signatures import NONE_ID, SignaturesUnavailable, get_signature_set
 from outlook_mcp.tools._batch import THROTTLE_ONLY_STATUSES, BatchOutcome, outcome_error_message, run_graph_batch
 from outlook_mcp.tools._common import make_graph_client, sanitize_client_error_message, tool_error_token
+from outlook_mcp.tools._draft_layout import (
+    DEFAULT_BODY_STYLE,
+    Signature,
+    compose_body,
+    html_to_text,
+    insert_above_quote,
+    reply_block,
+)
 from outlook_mcp.tools._folders import FOLDER_RESOLUTION_ERRORS, folder_error_payload, resolve_folder_reference
 from outlook_mcp.tools._notify import _preview, tool_log_info, tool_log_warning, tool_report_progress
 from outlook_mcp.tools.mail_query_params import graph_flag_for_patch, graph_importance_for_patch
@@ -98,6 +108,115 @@ async def set_message_categories(ctx: Context, message_id: str, categories: list
         return json.dumps({"error": "network_error", "message": sanitize_client_error_message(str(e))})
 
 
+_LAYOUTS = ("raw", "corporate")
+
+
+@dataclass(frozen=True)
+class _Layout:
+    mode: str  # "raw" | "corporate"
+    signature: Signature | None = None
+    style: str = DEFAULT_BODY_STYLE
+    markers: tuple[str, ...] = ()
+
+    def summary(self) -> dict[str, Any]:
+        """Response fields; empty for ``raw`` so raw responses stay exactly as before."""
+        if self.mode == "raw":
+            return {}
+        return {"layout": self.mode, "signature": self.signature.id if self.signature else None}
+
+
+def _setting_str(s: Any, name: str, default: str) -> str:
+    v = getattr(s, name, default)
+    return v if isinstance(v, str) else default
+
+
+def _client_mailbox(client: Any) -> str | None:
+    mb = getattr(client, "mailbox", None)
+    return mb if isinstance(mb, str) and mb else None
+
+
+async def _resolve_layout(s: Any, client: Any, layout: str | None, signature: str | None) -> tuple[_Layout, dict | None]:
+    """Pick the layout and signature for this call. Returns ``(layout, None)`` or ``(_, error_payload)``."""
+    default_mode = _setting_str(s, "draft_layout_default", "raw").strip().lower()
+    mode = (layout if layout is not None else default_mode).strip().lower()
+    if mode not in _LAYOUTS:
+        if layout is not None:
+            return _Layout("raw"), {"error": "validation_error", "field": "layout",
+                                    "message": "layout must be 'corporate' or 'raw'."}
+        mode = "raw"
+    sig_arg = signature.strip().lower() if isinstance(signature, str) and signature.strip() else None
+    if mode == "raw":
+        if sig_arg not in (None, NONE_ID):
+            return _Layout("raw"), {"error": "validation_error", "field": "signature",
+                                    "message": "signature needs layout='corporate'."}
+        return _Layout("raw"), None
+    style = _setting_str(s, "draft_body_style", DEFAULT_BODY_STYLE) or DEFAULT_BODY_STYLE
+    markers = tuple(m.strip() for m in _setting_str(s, "signature_markers", "").split(",") if m.strip())
+    base = _Layout("corporate", None, style, markers)
+    if sig_arg == NONE_ID:
+        return base, None
+    try:
+        sigset = await get_signature_set(s)
+    except SignaturesUnavailable:
+        return base, {"error": "signature_unavailable",
+                      "message": "Signatures could not be loaded; nothing was created. Retry in a minute, "
+                                 "or pass signature='none' to create the draft without a signature."}
+    mailbox = _client_mailbox(client)
+    if sigset is None:
+        if sig_arg is None:
+            return base, None
+        return base, {"error": "validation_error", "field": "signature",
+                      "message": "No signatures are configured on this server; use signature='none' or omit it."}
+    if sig_arg is None:
+        return _Layout("corporate", sigset.default_for(mailbox), style, markers), None
+    allowed = {x.id: x for x in sigset.allowed(mailbox)}
+    if sig_arg not in allowed:
+        ids = ", ".join(sorted(allowed) + [NONE_ID])
+        return base, {"error": "validation_error", "field": "signature",
+                      "message": f"Unknown signature for this mailbox. Allowed: {ids}."}
+    return _Layout("corporate", allowed[sig_arg], style, markers), None
+
+
+def _laid_out_body(lay: _Layout, body_text: str, content_type: str) -> dict[str, str]:
+    if lay.mode == "raw":
+        return {"contentType": content_type, "content": body_text}
+    content = compose_body(body_text, content_type, style=lay.style, signature=lay.signature, markers=lay.markers)
+    return {"contentType": "HTML", "content": content}
+
+
+async def list_signatures(ctx: Context) -> str:
+    """Signatures this mailbox may use, its default, and the default layout (read-only)."""
+    s = get_settings()
+    mode = _setting_str(s, "draft_layout_default", "raw").strip().lower()
+    mode = mode if mode in _LAYOUTS else "raw"
+    try:
+        client = make_graph_client(ctx)
+    except GRAPH_AUTH_ERRORS as e:
+        return json.dumps(tool_error_token(e))
+    try:
+        sigset = await get_signature_set(s)
+    except SignaturesUnavailable:
+        return json.dumps({"error": "signature_unavailable", "message": "Signatures could not be loaded; retry in a minute."})
+    if sigset is None:
+        return json.dumps({"configured": False, "layout_default": mode, "default": None, "signatures": []})
+    mailbox = _client_mailbox(client)
+    default = sigset.default_for(mailbox)
+    items = [
+        {
+            "id": x.id,
+            "language": x.language,
+            "is_default_for_this_mailbox": default is not None and x.id == default.id,
+            "preview_text": html_to_text(x.html),
+        }
+        for x in sigset.allowed(mailbox)
+    ]
+    return json.dumps(
+        {"configured": True, "layout_default": mode, "default": default.id if default else None, "signatures": items},
+        ensure_ascii=False,
+        indent=2,
+    )
+
+
 async def _parse_and_validate_attachments(attachments: list[dict] | None, s: Any) -> tuple[list, dict | None]:
     """Validate a tool's ``attachments`` argument. Returns ``(parsed, None)`` or ``([], error_json)``.
 
@@ -149,6 +268,8 @@ async def send_email(
     content_type: str = "Text",
     save_to_sent_items: bool = True,
     attachments: list[dict] | None = None,
+    signature: str | None = None,
+    layout: str | None = None,
 ) -> str:
     """Send an email from the signed-in user (delegated ``Mail.Send``). Disabled unless ENABLE_WRITE_OPERATIONS=true.
 
@@ -177,12 +298,15 @@ async def send_email(
         client = make_graph_client(ctx)
     except GRAPH_AUTH_ERRORS as e:
         return json.dumps(tool_error_token(e))
+    lay, lay_error = await _resolve_layout(s, client, layout, signature)
+    if lay_error:
+        return json.dumps(lay_error)
     await tool_log_info(ctx, f"send_email: start recipients={len(to_addresses)}")
     await tool_report_progress(ctx, 20, 100, message="send_email: start")
 
     message: dict = {
         "subject": subject,
-        "body": {"contentType": content_type, "content": body_text},
+        "body": _laid_out_body(lay, body_text, content_type),
         "toRecipients": [{"emailAddress": {"address": a}} for a in to_addresses],
     }
 
@@ -222,6 +346,7 @@ async def send_email(
                     "ok": True,
                     "message": "Sent via draft+attach (large attachment present).",
                     "used_draft_path": True,
+                    **lay.summary(),
                 }
             )
 
@@ -232,7 +357,7 @@ async def send_email(
         await client.send_mail(payload)
         await tool_report_progress(ctx, 100, 100, message="send_email: complete")
         await tool_log_info(ctx, "send_email: Graph accepted message")
-        return json.dumps({"ok": True, "message": "Message accepted by Graph sendMail."})
+        return json.dumps({"ok": True, "message": "Message accepted by Graph sendMail.", **lay.summary()})
     except httpx.HTTPStatusError as e:
         await tool_log_warning(ctx, f"send_email: http_error status={e.response.status_code}")
         return json.dumps(
@@ -349,6 +474,8 @@ async def create_draft(
     cc_addresses: list[str] | None = None,
     bcc_addresses: list[str] | None = None,
     compact: bool = True,
+    signature: str | None = None,
+    layout: str | None = None,
 ) -> str:
     """Create a draft message in the signed-in user's Drafts folder.
 
@@ -410,11 +537,14 @@ async def create_draft(
         client = make_graph_client(ctx)
     except GRAPH_AUTH_ERRORS as e:
         return json.dumps(tool_error_token(e))
+    lay, lay_error = await _resolve_layout(s, client, layout, signature)
+    if lay_error:
+        return json.dumps(lay_error)
     await tool_log_info(ctx, f"create_draft: start cc={len(cc_list)} bcc={len(bcc_list)}")
     await tool_report_progress(ctx, 20, 100, message="create_draft: start")
     msg: dict = {
         "subject": subject,
-        "body": {"contentType": content_type, "content": body_text},
+        "body": _laid_out_body(lay, body_text, content_type),
     }
     if to_addresses:
         msg["toRecipients"] = _recipients_payload(to_addresses)
@@ -431,6 +561,7 @@ async def create_draft(
             result: dict = compact_created_draft(created, counts)
         else:
             result = {"ok": True, "message": created, **counts}
+        result.update(lay.summary())
         if parsed_attachments:
             await tool_report_progress(ctx, 80, 100, message="create_draft: attaching files")
             try:
@@ -890,12 +1021,37 @@ async def create_mail_folder(
         return json.dumps({"error": "network_error", "message": sanitize_client_error_message(str(e))})
 
 
+async def _corporate_reply(client: Any, message_id: str, comment: str | None, content_type: str, lay: _Layout) -> dict:
+    """createReply without a comment (Graph flattens a text comment onto one line), then PATCH our wrapped
+    text and signature in above the quote. A plain-text draft body becomes HTML with its line breaks kept."""
+    draft = await client.create_reply(message_id)
+    body = draft.get("body") or {}
+    current = body.get("content") or ""
+    current_type = body.get("contentType") or ""
+    block = reply_block(comment, content_type, style=lay.style, signature=lay.signature, markers=lay.markers)
+    if not block and current_type.strip().lower() == "html":
+        return draft
+    new_content = insert_above_quote(current, current_type, block)
+    try:
+        patched = await client.update_message(draft["id"], {"body": {"contentType": "HTML", "content": new_content}})
+    except httpx.HTTPError:
+        # Do not leave an empty reply behind: remove the draft this call just created, then report the error.
+        try:
+            await client.delete_message(draft["id"])
+        except httpx.HTTPError:
+            pass
+        raise
+    return patched if isinstance(patched, dict) and patched.get("id") else {**draft, "body": {"contentType": "html", "content": new_content}}
+
+
 async def create_reply_draft(
     ctx: Context,
     message_id: str,
     comment: str | None = None,
     content_type: str = "Text",
     attachments: list[dict] | None = None,
+    signature: str | None = None,
+    layout: str | None = None,
 ) -> str:
     """Create a reply draft for a message, pre-populated with sender, subject (RE:), and quoted body.
 
@@ -921,10 +1077,16 @@ async def create_reply_draft(
     except GRAPH_AUTH_ERRORS as e:
         return json.dumps(tool_error_token(e))
 
+    lay, lay_error = await _resolve_layout(s, client, layout, signature)
+    if lay_error:
+        return json.dumps(lay_error)
     await tool_log_info(ctx, f"create_reply_draft: message_id={_preview(message_id)}")
     try:
-        draft = await client.create_reply(message_id, comment=comment, content_type=content_type)
-        result: dict = {"ok": True, "message": draft}
+        if lay.mode == "raw":
+            draft = await client.create_reply(message_id, comment=comment, content_type=content_type)
+        else:
+            draft = await _corporate_reply(client, message_id, comment, content_type, lay)
+        result: dict = {"ok": True, "message": draft, **lay.summary()}
         if parsed_attachments:
             try:
                 result["attachments"] = await attach_files_to_message(client, draft["id"], parsed_attachments)

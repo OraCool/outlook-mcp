@@ -2,6 +2,31 @@
 
 All notable changes to `outlook-multi-tenant-mcp`. Versions follow [SemVer](https://semver.org/) (pre-1.0: minor = features).
 
+## 0.17.0 — 2026-12-01
+
+### Added
+- **Draft layout and signatures** for `create_draft` / `create_reply_draft` / `send_email`: new parameters
+  `layout` (`"corporate"` | `"raw"`, default from `DRAFT_LAYOUT_DEFAULT`, itself `raw` by default) and `signature`
+  (id, `"none"`, or omitted = the mailbox default). `corporate` converts Text bodies to HTML (every line break kept,
+  http(s) links clickable), wraps the body in a styled `<div data-mcp-body>` (`DRAFT_BODY_STYLE`) and appends the
+  signature as `<div data-mcp-signature="<id>">`. A body that already has `data-mcp-signature` or a configured
+  marker (`SIGNATURE_MARKERS`, e.g. a logo URL) is not signed again. Unknown or not-allowed ids are refused and
+  nothing is created. Responses in `corporate` mode add `layout` and `signature`; `raw` responses are unchanged.
+- **Signature source**: a manifest (`SIGNATURES_MANIFEST`, default `signatures.json`) plus one HTML file per
+  signature, from a local folder (`SIGNATURES_DIR`) or a document-library folder (`SIGNATURES_DRIVE_PATH`, read
+  with the managed identity like drive attachments). Only the `<body>` content of each file is used. Per-signature
+  `mailboxes` allowlist and per-mailbox `defaults` (`*` = any). Cached for `SIGNATURES_CACHE_SECONDS` (300); a
+  failed reload keeps the last good set; a failed first load returns `signature_unavailable` (use
+  `signature="none"` meanwhile). No file names, paths or content in logs or errors.
+- **`list_signatures`**: the signatures this mailbox may use, its default and the default layout, each with a
+  plain-text preview.
+
+### Fixed
+- Replies in `corporate` layout: the text no longer collapses onto one line (Graph's `comment` flattens line
+  breaks), so the reply is created without `comment` and the wrapped text plus signature are PATCHed in right after
+  `<body>`, above Graph's quote. A plain-text draft body (original sent as text) is converted to HTML with its line
+  breaks kept. If the PATCH fails, the just-created empty reply draft is deleted.
+
 ## 0.16.0 — 2026-11-30
 
 ### Added

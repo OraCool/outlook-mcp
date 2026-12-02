@@ -161,6 +161,52 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("ATTACHMENT_DRIVE_ROOT", "attachment_drive_root"),
         description="Folder inside the drive that drive_path is relative to; empty = the drive root.",
     )
+    draft_layout_default: str = Field(
+        default="raw",
+        validation_alias=AliasChoices("DRAFT_LAYOUT_DEFAULT", "draft_layout_default"),
+        description=(
+            "Default layout of create_draft / create_reply_draft / send_email bodies: 'raw' (body sent as given) "
+            "or 'corporate' (HTML in a styled wrapper plus the mailbox's default signature)."
+        ),
+    )
+    draft_body_style: str = Field(
+        default="font-family:Aptos,Calibri,Arial,sans-serif;font-size:11pt;color:#222222;line-height:1.45;",
+        validation_alias=AliasChoices("DRAFT_BODY_STYLE", "draft_body_style"),
+        description="Inline CSS of the corporate body wrapper.",
+    )
+    signatures_dir: str = Field(
+        default="",
+        validation_alias=AliasChoices("SIGNATURES_DIR", "signatures_dir"),
+        description="Local folder with the signature manifest and HTML files; empty = not used.",
+    )
+    signatures_drive_path: str = Field(
+        default="",
+        validation_alias=AliasChoices("SIGNATURES_DRIVE_PATH", "signatures_drive_path"),
+        description=(
+            "Folder in the attachment drive (relative to ATTACHMENT_DRIVE_ROOT) with the signature manifest and "
+            "HTML files; needs drive access. Empty = not used. Set at most one of this and SIGNATURES_DIR."
+        ),
+    )
+    signatures_manifest: str = Field(
+        default="signatures.json",
+        validation_alias=AliasChoices("SIGNATURES_MANIFEST", "signatures_manifest"),
+        description="File name of the signature manifest inside the signature folder.",
+    )
+    signatures_cache_seconds: int = Field(
+        default=300,
+        ge=0,
+        le=86400,
+        validation_alias=AliasChoices("SIGNATURES_CACHE_SECONDS", "signatures_cache_seconds"),
+        description="How long loaded signatures are reused before the folder is read again.",
+    )
+    signature_markers: str = Field(
+        default="",
+        validation_alias=AliasChoices("SIGNATURE_MARKERS", "signature_markers"),
+        description=(
+            "Comma-separated substrings (e.g. a logo URL) meaning a body already contains a signature, "
+            "so none is added."
+        ),
+    )
     graph_trust_request_headers: bool = Field(
         default=True,
         validation_alias=AliasChoices("GRAPH_TRUST_REQUEST_HEADERS", "graph_trust_request_headers"),
@@ -303,6 +349,21 @@ class Settings(BaseSettings):
         if s not in ("pseudonymize", "hash", "remove"):
             return "pseudonymize"
         return s
+
+    @field_validator("draft_layout_default")
+    @classmethod
+    def _normalize_draft_layout(cls, v: str) -> str:
+        s = (v or "raw").lower().strip()
+        if s not in ("raw", "corporate"):
+            raise ValueError("DRAFT_LAYOUT_DEFAULT must be 'raw' or 'corporate'")
+        return s
+
+    @field_validator("draft_body_style")
+    @classmethod
+    def _check_body_style(cls, v: str) -> str:
+        if any(c in (v or "") for c in '"<>'):
+            raise ValueError("DRAFT_BODY_STYLE must not contain quotes or angle brackets")
+        return v
 
     @field_validator("pii_response_level")
     @classmethod
